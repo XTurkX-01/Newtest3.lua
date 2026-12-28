@@ -1,6 +1,5 @@
 --===========================================================
--- CAR MENU v4 - SF90/Life Together tuned
--- Anchors all parts + kills constraints = deterministic movement
+-- CAR MENU v5 - fling fixed + power input + polish
 --===========================================================
 
 local Players = game:GetService("Players")
@@ -14,27 +13,25 @@ local cam = Workspace.CurrentCamera
 local mouse = lp:GetMouse()
 
 local MAX_POWER = 100000
-local FLY_MULT = 0.08
+local FLY_MULT = 0.09
 local SPIN_MULT = 0.008
+local FLING_MULT = 0.08
 
 local State = {
     vehicle = nil, seat = nil, primary = nil,
-    parts = {},           -- {[part] = offsetCFrame}
-    savedCollide = {},    -- {[part] = CanCollide}
-    savedCollideGrp = {}, -- {[part] = CollisionGroup}
-    killList = {},        -- constraints destroyed
+    parts = {}, savedCollide = {}, savedCollideGrp = {},
     fly = false, flyPower = 100,
     myLook = false,
     noclip = false,
     spin = false, spinPower = 100,
     vFling = false, vFlingPower = 100, vFlingBase = nil, vFlingAngle = 0,
-    clickFling = false,
-    loopFling = false, loopTargets = {}, loopCycle = 0, loopLast = 0,
-    walkFling = false,
+    clickFling = false, clickFlingPower = 100,
+    walkFling = false, walkFlingPower = 100,
+    loopFling = false, loopTargets = {}, loopCycle = 0, loopLast = 0, loopPower = 100,
     esp = false, espTargets = {}, espHLs = {},
     flyInput = {f=0,b=0,l=0,r=0,u=0,d=0},
-    gui = nil, mainFrame = nil, miniPanel = nil,
-    reopenBtn = nil, statusLabel = nil,
+    gui = nil, mainFrame = nil, miniPanel = nil, toggleBtn = nil,
+    statusLabel = nil, vehicleLabel = nil,
     content = {}, tabs = {},
     tabOrder = {"Fly","Look","Noclip","Spin","Fling","ESP","Set"},
 }
@@ -42,9 +39,7 @@ local State = {
 --=============== UTIL ===============
 local function make(class, props, parent)
     local inst = Instance.new(class)
-    for k, v in pairs(props) do
-        pcall(function() inst[k] = v end)
-    end
+    for k, v in pairs(props) do pcall(function() inst[k] = v end) end
     if parent then inst.Parent = parent end
     return inst
 end
@@ -68,8 +63,7 @@ local function makeDraggable(frame, handle)
             local c
             c = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                    c:Disconnect()
+                    dragging = false; c:Disconnect()
                 end
             end)
         end
@@ -106,8 +100,7 @@ local function makeToggle(parent, label, default, cb)
     }, parent)
     make("UICorner", {CornerRadius = UDim.new(0, 8)}, row)
     make("TextLabel", {
-        Text = label,
-        Size = UDim2.new(1, -80, 1, 0),
+        Text = label, Size = UDim2.new(1, -80, 1, 0),
         Position = UDim2.new(0, 12, 0, 0),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(230, 230, 240),
@@ -144,97 +137,79 @@ local function makeToggle(parent, label, default, cb)
     track.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
            or input.UserInputType == Enum.UserInputType.Touch then
-            on = not on
-            render()
-            if cb then cb(on) end
+            on = not on; render(); if cb then cb(on) end
         end
     end)
     return row, {get = function() return on end, set = function(v) on = v render() end}
 end
 
-local function makeSlider(parent, label, minV, maxV, default, cb)
+--=============== POWER INPUT (text box + presets) ===============
+local function makePowerInput(parent, label, default, cb)
     local row = make("Frame", {
-        Size = UDim2.new(1, 0, 0, 62),
+        Size = UDim2.new(1, 0, 0, 96),
         BackgroundColor3 = Color3.fromRGB(38, 44, 60),
         BorderSizePixel = 0,
     }, parent)
     make("UICorner", {CornerRadius = UDim.new(0, 8)}, row)
     make("TextLabel", {
-        Text = label,
-        Size = UDim2.new(1, -120, 0, 24),
-        Position = UDim2.new(0, 12, 0, 4),
+        Text = label, Size = UDim2.new(1, -16, 0, 20),
+        Position = UDim2.new(0, 10, 0, 4),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(230, 230, 240),
-        Font = Enum.Font.GothamMedium, TextSize = 14,
+        Font = Enum.Font.GothamMedium, TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, row)
-    local valLbl = make("TextLabel", {
+
+    local box = make("TextBox", {
         Text = tostring(default),
-        Size = UDim2.new(0, 100, 0, 24),
-        Position = UDim2.new(1, -112, 0, 4),
-        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -16, 0, 30),
+        Position = UDim2.new(0, 8, 0, 26),
+        BackgroundColor3 = Color3.fromRGB(50, 58, 80),
         TextColor3 = Color3.fromRGB(120, 200, 170),
-        Font = Enum.Font.GothamBold, TextSize = 14,
-        TextXAlignment = Enum.TextXAlignment.Right,
+        Font = Enum.Font.GothamBold, TextSize = 15,
+        PlaceholderText = "Type value...",
+        PlaceholderColor3 = Color3.fromRGB(100, 110, 130),
+        ClearTextOnFocus = false,
+        BorderSizePixel = 0,
+        TextXAlignment = Enum.TextXAlignment.Center,
     }, row)
-    local bar = make("Frame", {
-        Size = UDim2.new(1, -24, 0, 8),
-        Position = UDim2.new(0, 12, 0, 36),
-        BackgroundColor3 = Color3.fromRGB(60, 66, 86),
-        BorderSizePixel = 0,
-    }, row)
-    make("UICorner", {CornerRadius = UDim.new(0, 4)}, bar)
-    local fill = make("Frame", {
-        Size = UDim2.new(0.5, 0, 1, 0),
-        BackgroundColor3 = Color3.fromRGB(90, 190, 145),
-        BorderSizePixel = 0,
-    }, bar)
-    make("UICorner", {CornerRadius = UDim.new(0, 4)}, fill)
-    local knob = make("Frame", {
-        Size = UDim2.new(0, 18, 0, 18),
-        Position = UDim2.new(0.5, -9, 0.5, -9),
-        BackgroundColor3 = Color3.fromRGB(240, 240, 250),
-        BorderSizePixel = 0,
-    }, bar)
-    make("UICorner", {CornerRadius = UDim.new(0, 9)}, knob)
+    make("UICorner", {CornerRadius = UDim.new(0, 6)}, box)
+
     local value = default
     local function setValue(v)
-        v = math.clamp(v, minV, maxV)
-        value = v
-        local t = (v - minV) / (maxV - minV)
-        fill.Size = UDim2.new(t, 0, 1, 0)
-        knob.Position = UDim2.new(t, -9, 0.5, -9)
-        valLbl.Text = tostring(math.floor(v))
-        if cb then cb(v) end
+        v = tonumber(v) or default
+        v = math.clamp(v, 1, MAX_POWER)
+        value = math.floor(v)
+        box.Text = tostring(value)
+        if cb then cb(value) end
     end
     setValue(default)
-    local dragging = false
-    local function upd(x)
-        local rel = (x - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X)
-        setValue(minV + math.clamp(rel, 0, 1) * (maxV - minV))
+
+    box.FocusLost:Connect(function()
+        setValue(box.Text)
+    end)
+
+    local presets = {100, 1000, 10000, 100000}
+    local names = {"100", "1K", "10K", "100K"}
+    for i = 1, 4 do
+        local btn = make("TextButton", {
+            Text = names[i],
+            Size = UDim2.new(0.25, -4, 0, 26),
+            Position = UDim2.new((i - 1) * 0.25, 2, 0, 64),
+            BackgroundColor3 = Color3.fromRGB(50, 58, 80),
+            TextColor3 = Color3.fromRGB(180, 200, 220),
+            Font = Enum.Font.GothamMedium, TextSize = 12,
+            BorderSizePixel = 0, AutoButtonColor = true,
+        }, row)
+        make("UICorner", {CornerRadius = UDim.new(0, 6)}, btn)
+        local pv = presets[i]
+        btn.MouseButton1Click:Connect(function() setValue(pv) end)
     end
-    bar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-           or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true; upd(input.Position.X)
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-           or input.UserInputType == Enum.UserInputType.Touch) then
-            upd(input.Position.X)
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-           or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
-    end)
+
     return row, {get = function() return value end, set = setValue}
 end
 
---=============== VEHICLE CAPTURE (v4) ===============
+--=============== VEHICLE CAPTURE ===============
 local function collectParts(model)
     local ps = {}
     for _, d in ipairs(model:GetDescendants()) do
@@ -263,9 +238,7 @@ local function findVehicle(seat)
         if cur:IsA("Model") then
             local hasSeat = cur:FindFirstChildWhichIsA("VehicleSeat", true)
             local hasHum = cur:FindFirstChildWhichIsA("Humanoid")
-            if hasSeat and not hasHum then
-                return cur
-            end
+            if hasSeat and not hasHum then return cur end
         end
         cur = cur.Parent
     end
@@ -273,8 +246,7 @@ local function findVehicle(seat)
 end
 
 local function killConstraints(model)
-    -- destroy physics constraints that fight movement
-    local toDestroy = {}
+    local list = {}
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("WeldConstraint") or d:IsA("Weld")
            or d:IsA("Motor6D") or d:IsA("Motor")
@@ -287,37 +259,50 @@ local function killConstraints(model)
            or d:IsA("AlignPosition") or d:IsA("AlignOrientation")
            or d:IsA("LinearVelocity") or d:IsA("AngularVelocity")
            or d:IsA("VectorForce") or d:IsA("Torque") then
-            table.insert(toDestroy, d)
+            table.insert(list, d)
         end
     end
-    for _, d in ipairs(toDestroy) do
-        pcall(function() d:Destroy() end)
+    for _, d in ipairs(list) do pcall(function() d:Destroy() end) end
+    return #list
+end
+
+local function restoreVehicle()
+    if State.vehicle then
+        for p, orig in pairs(State.savedCollide) do
+            if p and p.Parent then
+                pcall(function() p.CanCollide = orig end)
+            end
+        end
+        for p, grp in pairs(State.savedCollideGrp) do
+            if p and p.Parent and grp then
+                pcall(function() p.CollisionGroup = grp end)
+            end
+        end
     end
-    return #toDestroy
+    State.parts = {}
+    State.savedCollide = {}
+    State.savedCollideGrp = {}
+    State.vehicle = nil
+    State.primary = nil
+    State.seat = nil
 end
 
 local function capture(seat)
     if not seat or not seat.Parent then return end
     local veh = findVehicle(seat)
-    if not veh then
-        log("No vehicle found from seat.")
-        return
-    end
+    if not veh then log("No vehicle found.") return end
     local parts = collectParts(veh)
-    if #parts == 0 then
-        log("Vehicle has no parts.")
-        return
-    end
+    if #parts == 0 then log("No parts.") return end
     local primary = pickPrimary(veh, parts)
-    if not primary then
-        log("Could not pick primary.")
-        return
+    if not primary then log("No primary.") return end
+
+    -- restore previous if different
+    if State.vehicle and State.vehicle ~= veh then
+        restoreVehicle()
     end
 
-    -- KILL constraints first
-    local killed = killConstraints(veh)
+    killConstraints(veh)
 
-    -- Store offsets + anchor + save original state
     State.parts = {}
     State.savedCollide = {}
     State.savedCollideGrp = {}
@@ -335,47 +320,85 @@ local function capture(seat)
     State.vFlingBase = nil
     State.vFlingAngle = 0
 
-    log("OK " .. veh.Name .. " | " .. #parts .. " parts | killed " .. killed .. " constraints")
+    log("Captured: " .. veh.Name .. " | " .. #parts .. " parts")
+    if State.vehicleLabel then
+        pcall(function()
+            State.vehicleLabel.Text = "Vehicle: " .. veh.Name .. " (" .. #parts .. " parts)"
+        end)
+    end
 end
 
 --=============== MOVEMENT ===============
 local function applyDelta(delta)
-    -- delta is a CFrame transformation applied to everything
     for p, _ in pairs(State.parts) do
         if p and p.Parent then
             pcall(function() p.CFrame = delta * p.CFrame end)
         end
     end
-    -- move seated character with vehicle
     local char = lp.Character
     if char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Sit and hum.SeatPart == State.seat then
-            local hrp = char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                pcall(function() hrp.CFrame = delta * hrp.CFrame end)
-            end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            pcall(function() hrp.CFrame = delta * hrp.CFrame end)
         end
     end
 end
 
 local function movePrimaryBy(vec)
+    if not State.primary then return end
     local cur = State.primary.CFrame
     local newCF = cur + vec
-    local delta = newCF * cur:Inverse()
-    applyDelta(delta)
+    applyDelta(newCF * cur:Inverse())
 end
 
 local function movePrimaryTo(newCF)
+    if not State.primary then return end
     local cur = State.primary.CFrame
-    local delta = newCF * cur:Inverse()
-    applyDelta(delta)
+    applyDelta(newCF * cur:Inverse())
 end
 
 local function rotatePrimary(rot)
+    if not State.primary then return end
     local cur = State.primary.CFrame
-    local delta = cur * rot * cur:Inverse()
-    applyDelta(delta)
+    applyDelta(cur * rot * cur:Inverse())
+end
+
+--=============== FLING HELPER (BodyVelocity approach) ===============
+local function flingChar(char, sourcePos, power)
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local dir = hrp.Position - sourcePos
+    dir = Vector3.new(dir.X, 0, dir.Z)
+    if dir.Magnitude < 0.1 then
+        dir = hrp.CFrame.LookVector
+        dir = Vector3.new(dir.X, 0, dir.Z)
+    end
+    if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
+    dir = dir.Unit
+
+    local finalDir = (dir + Vector3.new(0, 0.6, 0)).Unit
+    local spd = power * FLING_MULT
+
+    -- Kill existing movers
+    for _, c in ipairs(hrp:GetChildren()) do
+        if c:IsA("BodyVelocity") or c:IsA("BodyAngularVelocity") then
+            pcall(function() c:Destroy() end)
+        end
+    end
+
+    local bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bv.Velocity = finalDir * spd
+    bv.Parent = hrp
+
+    pcall(function() hrp.AssemblyLinearVelocity = finalDir * spd end)
+    pcall(function() hrp.Velocity = finalDir * spd end)
+
+    task.delay(0.15, function()
+        if bv and bv.Parent then pcall(function() bv:Destroy() end) end
+    end)
 end
 
 --=============== SCANNER ===============
@@ -415,9 +438,8 @@ RunService.Heartbeat:Connect(function(dt)
         local pos = State.primary.Position
         local target = CFrame.lookAt(pos, pos + look)
         local cur = State.primary.CFrame
-        local alpha = math.min(1, dt * 6)
-        local newCF = cur:Lerp(target, alpha)
-        movePrimaryTo(newCF)
+        local alpha = math.min(1, dt * 7)
+        movePrimaryTo(cur:Lerp(target, alpha))
     end
 
     if State.spin and not State.vFling then
@@ -432,11 +454,12 @@ RunService.Heartbeat:Connect(function(dt)
         end
         State.vFlingAngle = State.vFlingAngle + dt * State.vFlingPower * SPIN_MULT
         local base = State.vFlingBase
-        local target = CFrame.new(base.Position) * CFrame.Angles(0, State.vFlingAngle, 0) * base.Rotation
+        local target = CFrame.new(base.Position)
+            * CFrame.Angles(0, State.vFlingAngle, 0) * base.Rotation
         local cur = State.primary.CFrame
-        local delta = target * cur:Inverse()
-        applyDelta(delta)
+        applyDelta(target * cur:Inverse())
 
+        -- Proximity fling
         local radius = 15
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= lp and p.Character then
@@ -445,8 +468,7 @@ RunService.Heartbeat:Connect(function(dt)
                     local diff = hrp.Position - base.Position
                     local dist = diff.Magnitude
                     if dist < radius and dist > 0.1 then
-                        local d = diff.Unit
-                        hrp.AssemblyLinearVelocity = (d + Vector3.new(0, 0.8, 0)).Unit * 900
+                        flingChar(p.Character, base.Position, State.vFlingPower)
                     end
                 end
             end
@@ -458,20 +480,26 @@ RunService.Heartbeat:Connect(function(dt)
 
     if State.loopFling and #State.loopTargets > 0 then
         local now = os.clock()
-        if now - State.loopLast >= 1.2 then
+        if now - State.loopLast >= 0.6 then
             local idx = (State.loopCycle % #State.loopTargets) + 1
             local target = State.loopTargets[idx]
             if target and target.Parent and target.Character then
                 local hrp = target.Character:FindFirstChild("HumanoidRootPart")
                 if hrp then
-                    local diff = hrp.Position - State.primary.Position
-                    local dist = diff.Magnitude
-                    if dist > 8 then
-                        movePrimaryBy(diff.Unit * 250 * dt)
+                    -- Only act on grounded targets
+                    if hrp.AssemblyLinearVelocity.Y < 8 then
+                        local diff = hrp.Position - State.primary.Position
+                        local dist = diff.Magnitude
+                        if dist > 8 then
+                            movePrimaryBy(diff.Unit * 300 * dt)
+                        else
+                            flingChar(target.Character, State.primary.Position, State.loopPower)
+                            State.loopCycle = State.loopCycle + 1
+                            State.loopLast = now
+                        end
                     else
-                        hrp.AssemblyLinearVelocity = Vector3.new(0, 1200, 0)
+                        -- Target is airborne — skip to next
                         State.loopCycle = State.loopCycle + 1
-                        State.loopLast = now
                     end
                 end
             else
@@ -504,14 +532,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
     end
     if not char or char == lp.Character then return end
     if not char:FindFirstChildOfClass("Humanoid") then return end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return end
 
-    local dir = hrp.Position - State.primary.Position
-    dir = Vector3.new(dir.X, 0, dir.Z)
-    if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
-    dir = dir.Unit
-    hrp.AssemblyLinearVelocity = dir * 1000 + Vector3.new(0, 600, 0)
+    flingChar(char, State.primary.Position, State.clickFlingPower)
 end)
 
 --=============== WALK FLING ===============
@@ -527,13 +549,8 @@ task.spawn(function()
             if p ~= lp and p.Character then
                 local theirHRP = p.Character:FindFirstChild("HumanoidRootPart")
                 if theirHRP then
-                    local dist = (theirHRP.Position - myPos).Magnitude
-                    if dist < 12 then
-                        local dir = (theirHRP.Position - myPos)
-                        if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
-                        dir = dir.Unit
-                        theirHRP.AssemblyLinearVelocity =
-                            (dir + Vector3.new(0, 0.5, 0)).Unit * 5000
+                    if (theirHRP.Position - myPos).Magnitude < 14 then
+                        flingChar(p.Character, myPos, State.walkFlingPower)
                     end
                 end
             end
@@ -578,7 +595,7 @@ local function refreshESP()
             hl.Adornee = player.Character
             hl.FillColor = Color3.fromRGB(255, 60, 80)
             hl.OutlineColor = Color3.fromRGB(255, 200, 80)
-            hl.FillTransparency = 0.4
+            hl.FillTransparency = 0.35
             hl.OutlineTransparency = 0
             hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
             hl.Parent = player.Character
@@ -587,7 +604,7 @@ local function refreshESP()
     end
 end
 
---=============== UI BUILD ===============
+--=============== UI ===============
 local function buildUI()
     local gui = Instance.new("ScreenGui")
     gui.Name = "CarMenuGui"
@@ -596,10 +613,8 @@ local function buildUI()
     gui.Parent = lp:WaitForChild("PlayerGui")
     State.gui = gui
 
-    -- adapt scale to viewport
+    local baseW, baseH = 340, 470
     local vp = cam.ViewportSize
-    local baseH = 500
-    local baseW = 340
     local scale = math.min(1, vp.Y / (baseH + 20), vp.X / (baseW + 20))
     if scale < 1 then
         local us = Instance.new("UIScale")
@@ -611,12 +626,12 @@ local function buildUI()
         Name = "MainFrame",
         Size = UDim2.new(0, baseW, 0, baseH),
         Position = UDim2.new(0.5, -baseW/2, 0.5, -baseH/2),
-        BackgroundColor3 = Color3.fromRGB(24, 28, 40),
+        BackgroundColor3 = Color3.fromRGB(22, 26, 38),
         BorderSizePixel = 0,
     }, gui)
     State.mainFrame = main
     make("UICorner", {CornerRadius = UDim.new(0, 14)}, main)
-    make("UIStroke", {Color = Color3.fromRGB(60, 70, 100), Thickness = 1}, main)
+    make("UIStroke", {Color = Color3.fromRGB(65, 75, 105), Thickness = 1}, main)
 
     -- header
     local header = make("Frame", {
@@ -631,10 +646,16 @@ local function buildUI()
         BackgroundColor3 = Color3.fromRGB(30, 36, 52),
         BorderSizePixel = 0,
     }, header)
+    make("Frame", {
+        Size = UDim2.new(0, 4, 0, 20),
+        Position = UDim2.new(0, 10, 0.5, -10),
+        BackgroundColor3 = Color3.fromRGB(70, 190, 140),
+        BorderSizePixel = 0,
+    }, header)
     make("TextLabel", {
         Text = "Car Menu",
-        Size = UDim2.new(1, -60, 1, 0),
-        Position = UDim2.new(0, 16, 0, 0),
+        Size = UDim2.new(1, -80, 1, 0),
+        Position = UDim2.new(0, 22, 0, 0),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(235, 235, 245),
         Font = Enum.Font.GothamBold, TextSize = 15,
@@ -652,29 +673,39 @@ local function buildUI()
     closeBtn.MouseButton1Click:Connect(function() gui.Enabled = false end)
     makeDraggable(main, header)
 
-    -- status
-    local status = make("Frame", {
-        Size = UDim2.new(1, -16, 0, 30),
+    -- vehicle info
+    local infoBar = make("Frame", {
+        Size = UDim2.new(1, -16, 0, 40),
         Position = UDim2.new(0, 8, 0, 46),
         BackgroundColor3 = Color3.fromRGB(20, 24, 34),
         BorderSizePixel = 0,
     }, main)
-    make("UICorner", {CornerRadius = UDim.new(0, 6)}, status)
-    State.statusLabel = make("TextLabel", {
-        Text = "Sit in a car once to capture",
-        Size = UDim2.new(1, -12, 1, 0),
-        Position = UDim2.new(0, 6, 0, 0),
+    make("UICorner", {CornerRadius = UDim.new(0, 8)}, infoBar)
+    State.vehicleLabel = make("TextLabel", {
+        Text = "Vehicle: None - sit in a car",
+        Size = UDim2.new(1, -12, 0, 18),
+        Position = UDim2.new(0, 6, 0, 2),
         BackgroundTransparency = 1,
-        TextColor3 = Color3.fromRGB(150, 200, 180),
-        Font = Enum.Font.Gotham, TextSize = 11,
+        TextColor3 = Color3.fromRGB(150, 220, 180),
+        Font = Enum.Font.GothamBold, TextSize = 11,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd,
-    }, status)
+    }, infoBar)
+    State.statusLabel = make("TextLabel", {
+        Text = "Ready",
+        Size = UDim2.new(1, -12, 0, 16),
+        Position = UDim2.new(0, 6, 0, 20),
+        BackgroundTransparency = 1,
+        TextColor3 = Color3.fromRGB(140, 150, 170),
+        Font = Enum.Font.Gotham, TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, infoBar)
 
     -- tabs
     local tabBar = make("Frame", {
         Size = UDim2.new(1, 0, 0, 38),
-        Position = UDim2.new(0, 0, 0, 80),
+        Position = UDim2.new(0, 0, 0, 90),
         BackgroundColor3 = Color3.fromRGB(20, 24, 34),
         BorderSizePixel = 0,
     }, main)
@@ -696,10 +727,9 @@ local function buildUI()
         PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
     }, tabScroll)
 
-    -- content area
     local contentArea = make("Frame", {
-        Size = UDim2.new(1, -16, 1, -126),
-        Position = UDim2.new(0, 8, 0, 120),
+        Size = UDim2.new(1, -16, 1, -136),
+        Position = UDim2.new(0, 8, 0, 130),
         BackgroundColor3 = Color3.fromRGB(28, 33, 46),
         BorderSizePixel = 0,
     }, main)
@@ -722,7 +752,7 @@ local function buildUI()
 
     for _, name in ipairs(State.tabOrder) do
         local btn = make("TextButton", {
-            Text = name, Size = UDim2.new(0, 72, 0, 28),
+            Text = name, Size = UDim2.new(0, 68, 0, 28),
             BackgroundColor3 = Color3.fromRGB(40, 46, 64),
             TextColor3 = Color3.fromRGB(220, 220, 230),
             Font = Enum.Font.GothamMedium, TextSize = 12,
@@ -748,10 +778,26 @@ local function buildUI()
         contentFrames[name] = frame
         State.content[name] = frame
     end
-
     showTab("Fly")
     State.tabs = tabBtns
     State.content = contentFrames
+
+    -- floating toggle btn (always visible)
+    local tb = make("TextButton", {
+        Text = "CM",
+        Size = UDim2.new(0, 44, 0, 44),
+        Position = UDim2.new(1, -56, 0, 12),
+        BackgroundColor3 = Color3.fromRGB(70, 190, 140),
+        TextColor3 = Color3.fromRGB(20, 24, 34),
+        Font = Enum.Font.GothamBold, TextSize = 14,
+        BorderSizePixel = 0, Parent = gui,
+    })
+    make("UICorner", {CornerRadius = UDim.new(0, 22)}, tb)
+    tb.MouseButton1Click:Connect(function()
+        main.Visible = not main.Visible
+    end)
+    makeDraggable(tb)
+    State.toggleBtn = tb
     return gui, main
 end
 
@@ -766,12 +812,10 @@ local function buildFlyTab(parent)
             if State.miniPanel then State.miniPanel.Visible = false end
         end
     end)
-    makeSlider(parent, "Fly Power", 1, MAX_POWER, 100, function(v)
-        State.flyPower = v
-    end)
+    makePowerInput(parent, "Fly Power", 100, function(v) State.flyPower = v end)
     make("TextLabel", {
-        Text = "Sit in vehicle once. Then use mini panel.",
-        Size = UDim2.new(1, 0, 0, 36),
+        Text = "Sit in vehicle once. Use mini panel to fly.",
+        Size = UDim2.new(1, 0, 0, 34),
         BackgroundColor3 = Color3.fromRGB(38, 44, 60),
         TextColor3 = Color3.fromRGB(150, 160, 180),
         Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
@@ -781,8 +825,8 @@ end
 local function buildLookTab(parent)
     makeToggle(parent, "Enable MyLook", false, function(on) State.myLook = on end)
     make("TextLabel", {
-        Text = "Vehicle follows your camera direction.",
-        Size = UDim2.new(1, 0, 0, 36),
+        Text = "Vehicle follows your camera direction smoothly.",
+        Size = UDim2.new(1, 0, 0, 40),
         BackgroundColor3 = Color3.fromRGB(38, 44, 60),
         TextColor3 = Color3.fromRGB(150, 160, 180),
         Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
@@ -795,8 +839,8 @@ local function buildNoclipTab(parent)
         setNoclip(on)
     end)
     make("TextLabel", {
-        Text = "Vehicle passes through walls.",
-        Size = UDim2.new(1, 0, 0, 36),
+        Text = "Vehicle passes through walls and obstacles.",
+        Size = UDim2.new(1, 0, 0, 40),
         BackgroundColor3 = Color3.fromRGB(38, 44, 60),
         TextColor3 = Color3.fromRGB(150, 160, 180),
         Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
@@ -805,19 +849,19 @@ end
 
 local function buildSpinTab(parent)
     makeToggle(parent, "Enable Vehicle Spin", false, function(on) State.spin = on end)
-    makeSlider(parent, "Spin Power", 1, MAX_POWER, 100, function(v) State.spinPower = v end)
+    makePowerInput(parent, "Spin Power", 100, function(v) State.spinPower = v end)
 end
 
 local function buildFlingTab(parent)
     make("TextLabel", {
-        Text = "Vehicle Fling", Size = UDim2.new(1, 0, 0, 24),
+        Text = "Vehicle Fling", Size = UDim2.new(1, 0, 0, 22),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(120, 200, 170),
         Font = Enum.Font.GothamBold, TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, parent)
     makeToggle(parent, "Enable Vehicle Fling", false, function(on) State.vFling = on end)
-    makeSlider(parent, "Spin Power", 1, MAX_POWER, 100, function(v) State.vFlingPower = v end)
+    makePowerInput(parent, "Fling Spin Power", 100, function(v) State.vFlingPower = v end)
 
     make("Frame", {
         Size = UDim2.new(1, 0, 0, 1),
@@ -825,13 +869,14 @@ local function buildFlingTab(parent)
     }, parent)
 
     make("TextLabel", {
-        Text = "Click Fling", Size = UDim2.new(1, 0, 0, 24),
+        Text = "Click Fling", Size = UDim2.new(1, 0, 0, 22),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(120, 200, 170),
         Font = Enum.Font.GothamBold, TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, parent)
     makeToggle(parent, "Enable Click Fling", false, function(on) State.clickFling = on end)
+    makePowerInput(parent, "Click Fling Power", 100, function(v) State.clickFlingPower = v end)
 
     make("Frame", {
         Size = UDim2.new(1, 0, 0, 1),
@@ -839,20 +884,14 @@ local function buildFlingTab(parent)
     }, parent)
 
     make("TextLabel", {
-        Text = "Walk Fling", Size = UDim2.new(1, 0, 0, 24),
+        Text = "Walk Fling", Size = UDim2.new(1, 0, 0, 22),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(120, 200, 170),
         Font = Enum.Font.GothamBold, TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, parent)
     makeToggle(parent, "Enable Walk Fling", false, function(on) State.walkFling = on end)
-    make("TextLabel", {
-        Text = "Walk near players, they fly. Character-based.",
-        Size = UDim2.new(1, 0, 0, 36),
-        BackgroundColor3 = Color3.fromRGB(38, 44, 60),
-        TextColor3 = Color3.fromRGB(150, 160, 180),
-        Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true,
-    }, parent)
+    makePowerInput(parent, "Walk Fling Power", 100, function(v) State.walkFlingPower = v end)
 
     make("Frame", {
         Size = UDim2.new(1, 0, 0, 1),
@@ -860,7 +899,7 @@ local function buildFlingTab(parent)
     }, parent)
 
     make("TextLabel", {
-        Text = "Loop Fling", Size = UDim2.new(1, 0, 0, 24),
+        Text = "Loop Fling", Size = UDim2.new(1, 0, 0, 22),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(120, 200, 170),
         Font = Enum.Font.GothamBold, TextSize = 13,
@@ -871,16 +910,17 @@ local function buildFlingTab(parent)
         State.loopCycle = 0
         State.loopLast = 0
     end)
+    makePowerInput(parent, "Loop Fling Power", 100, function(v) State.loopPower = v end)
 
+    -- target list
     local lf = make("Frame", {
-        Size = UDim2.new(1, 0, 0, 160),
+        Size = UDim2.new(1, 0, 0, 140),
         BackgroundColor3 = Color3.fromRGB(32, 38, 52),
         BorderSizePixel = 0,
     }, parent)
     make("UICorner", {CornerRadius = UDim.new(0, 8)}, lf)
     make("TextLabel", {
-        Text = "Select Targets",
-        Size = UDim2.new(1, -16, 0, 22),
+        Text = "Select Targets", Size = UDim2.new(1, -16, 0, 22),
         Position = UDim2.new(0, 8, 0, 4),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(180, 190, 210),
@@ -910,7 +950,7 @@ local function buildFlingTab(parent)
                 local isSel = table.find(State.loopTargets, p) ~= nil
                 local btn = make("TextButton", {
                     Text = p.DisplayName .. (isSel and "  [ON]" or ""),
-                    Size = UDim2.new(1, 0, 0, 28),
+                    Size = UDim2.new(1, 0, 0, 26),
                     BackgroundColor3 = isSel and Color3.fromRGB(70, 190, 140)
                         or Color3.fromRGB(48, 54, 74),
                     TextColor3 = Color3.fromRGB(230, 230, 240),
@@ -941,7 +981,6 @@ local function buildESPTab(parent)
         State.esp = on
         refreshESP()
     end)
-
     local lf = make("Frame", {
         Size = UDim2.new(1, 0, 0, 200),
         BackgroundColor3 = Color3.fromRGB(32, 38, 52),
@@ -949,8 +988,7 @@ local function buildESPTab(parent)
     }, parent)
     make("UICorner", {CornerRadius = UDim.new(0, 8)}, lf)
     make("TextLabel", {
-        Text = "ESP Targets",
-        Size = UDim2.new(1, -16, 0, 22),
+        Text = "ESP Targets", Size = UDim2.new(1, -16, 0, 22),
         Position = UDim2.new(0, 8, 0, 4),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(180, 190, 210),
@@ -980,7 +1018,7 @@ local function buildESPTab(parent)
                 local isSel = table.find(State.espTargets, p) ~= nil
                 local btn = make("TextButton", {
                     Text = p.DisplayName .. (isSel and "  [ON]" or ""),
-                    Size = UDim2.new(1, 0, 0, 28),
+                    Size = UDim2.new(1, 0, 0, 26),
                     BackgroundColor3 = isSel and Color3.fromRGB(70, 190, 140)
                         or Color3.fromRGB(48, 54, 74),
                     TextColor3 = Color3.fromRGB(230, 230, 240),
@@ -1010,14 +1048,13 @@ end
 
 local function buildSetTab(parent)
     make("TextLabel", {
-        Text = "Menu Controls",
-        Size = UDim2.new(1, 0, 0, 24),
+        Text = "Menu Controls", Size = UDim2.new(1, 0, 0, 22),
         BackgroundTransparency = 1,
         TextColor3 = Color3.fromRGB(120, 200, 170),
         Font = Enum.Font.GothamBold, TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, parent)
-    makeButton(parent, "Shutdown (disable all)", UDim2.new(1, 0, 0, 44), function()
+    makeButton(parent, "Shutdown (disable all)", UDim2.new(1, 0, 0, 42), function()
         State.fly = false
         State.myLook = false
         State.spin = false
@@ -1050,8 +1087,15 @@ local function buildSetTab(parent)
         end
         State.reopenBtn.Visible = true
     end, Color3.fromRGB(180, 60, 70))
-    makeButton(parent, "Hide Menu", UDim2.new(1, 0, 0, 44), function()
+    makeButton(parent, "Hide Menu", UDim2.new(1, 0, 0, 42), function()
         if State.gui then State.gui.Enabled = false end
+    end)
+    makeButton(parent, "Restore Vehicle", UDim2.new(1, 0, 0, 42), function()
+        restoreVehicle()
+        log("Vehicle restored. Sit in one to re-capture.")
+        if State.vehicleLabel then
+            pcall(function() State.vehicleLabel.Text = "Vehicle: None" end)
+        end
     end)
 end
 
@@ -1062,11 +1106,11 @@ function buildMiniPanel()
         Name = "MiniPanel",
         Size = UDim2.new(0, 200, 0, 240),
         Position = UDim2.new(0, 10, 0, 60),
-        BackgroundColor3 = Color3.fromRGB(24, 28, 40),
+        BackgroundColor3 = Color3.fromRGB(22, 26, 38),
         BorderSizePixel = 0, Parent = State.gui,
     })
     make("UICorner", {CornerRadius = UDim.new(0, 12)}, panel)
-    make("UIStroke", {Color = Color3.fromRGB(60, 70, 100), Thickness = 1}, panel)
+    make("UIStroke", {Color = Color3.fromRGB(65, 75, 105), Thickness = 1}, panel)
     local header = make("Frame", {
         Size = UDim2.new(1, 0, 0, 30),
         BackgroundColor3 = Color3.fromRGB(30, 36, 52),
@@ -1150,4 +1194,4 @@ buildFlingTab(State.content["Fling"])
 buildESPTab(State.content["ESP"])
 buildSetTab(State.content["Set"])
 
-log("v4 ready - sit in a car once")
+log("v5 ready")
